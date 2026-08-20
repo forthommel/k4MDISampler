@@ -1,0 +1,22 @@
+---
+Language: Cpp
+BasedOnStyle: Google
+ColumnLimit: 120
+#didn't we want to change this?
+NamespaceIndentation: All
+SortIncludes: true
+IncludeBlocks: Regroup
+MainIncludeChar: AngleBracket
+IndentWidth: 2
+UseTab: Never
+AccessModifierOffset: -2
+PenaltyBreakComment: 30
+PenaltyExcessCharacter: 100
+AlignAfterOpenBracket: Align
+AllowShortIfStatementsOnASingleLine: false
+AllowShortLoopsOnASingleLine: false
+AlwaysBreakTemplateDeclarations: true
+ReflowComments: false
+BinPackArguments: false
+BinPackParameters: false
+FixNamespaceComments: true
