@@ -1,12 +1,13 @@
-set(sources)
 set(external_includes)
 set(external_libs)
+set(sources src/components/HepEvtParticleGun.cc)
 
-find_package(BDSIM)  #FIXME conditional build
+find_package(BDSIM)
 if(BDSIM_FOUND)
-    file(GLOB sources src/components/BDSIMParticleGun.cc)
-    list(APPEND external_includes ${BDSIM_INCLUDE_DIR})
-    list(APPEND external_libs ${BDSIM_LIBRARIES})
+    #file(GLOB bdsim_pg_sources src/components/BDSIMParticleGun.cc)
+    #list(APPEND sources ${bdsim_pg_sources})
+    #list(APPEND external_includes ${BDSIM_INCLUDE_DIR})
+    #list(APPEND external_libs ${BDSIM_LIBRARIES})
 endif()
 
 gaudi_add_module(k4MDISamplerPlugins SOURCES ${sources}

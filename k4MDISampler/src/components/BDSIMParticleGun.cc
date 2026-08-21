@@ -1,5 +1,5 @@
 /*
- *  LHeC offline simulation and reconstruction software
+ *  k4MDISampler: a Key4hep-based sampler for machine-detector interface samples
  *  Copyright (C) 2024-2026  Laurent Forthomme
  *
  *  This program is free software: you can redistribute it and/or modify
@@ -133,4 +133,3 @@ StatusCode BDSIMParticleGun::readEvent(HepMC3::GenEvent& hepmc_evt) {
   }
   return StatusCode::SUCCESS;
 }
-
