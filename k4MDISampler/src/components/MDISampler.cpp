@@ -1,0 +1,174 @@
+#include <atomic>
+// MDISampler: for every output event, draw N_i ~ Poisson(mu_i) (or fixed) MDI events
+// from each source i and merge them into ONE event. No signal event is needed:
+// an EventHeader (EventHeaderCreator) provides event/run numbers for the seed.
+//
+//   mu_i = ParticlesPerBunch[i] * eps_i,   eps_i = pool_size_i / N_gen_i
+//
+// Merge logic follows k4FWCore's OverlayTiming (MCParticles with relations and
+// isOverlay, SimTrackerHits, SimCalorimeterHits merged by cellID) for a single BX.
+
+#include "k4MDISampler/IMDIEventSource.h"
+
+#include <Gaudi/Property.h>
+#include <GaudiKernel/ToolHandle.h>
+
+#include <edm4hep/CaloHitContributionCollection.h>
+#include <edm4hep/EventHeaderCollection.h>
+#include <edm4hep/MCParticleCollection.h>
+#include <edm4hep/MutableSimCalorimeterHit.h>
+#include <edm4hep/SimCalorimeterHitCollection.h>
+#include <edm4hep/SimTrackerHitCollection.h>
+
+#include "k4FWCore/Transformer.h"
+#include "k4Interface/IUniqueIDGenSvc.h"
+
+#include <algorithm>
+#include <map>
+#include <random>
+#include <string>
+#include <tuple>
+#include <vector>
+
+using retType = std::tuple<edm4hep::MCParticleCollection, std::vector<edm4hep::SimTrackerHitCollection>,
+                           std::vector<edm4hep::SimCalorimeterHitCollection>,
+                           std::vector<edm4hep::CaloHitContributionCollection>>;
+
+namespace {
+int mapIndex(int old, int offset, int n) { return (old >= 0 && old < n) ? offset + old : -1; }
+}  // namespace
+
+struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeaderCollection&)> {
+  MDISampler(const std::string& name, ISvcLocator* svc)
+      : MultiTransformer(name, svc, {KeyValue("EventHeader", {"EventHeader"})},
+                         {KeyValue("OutputMCParticles", "MDIMCParticles"),
+                          KeyValues("OutputSimTrackerHits", {}), KeyValues("OutputSimCalorimeterHits", {}),
+                          KeyValues("OutputCaloHitContributions", {})}) {}
+
+  StatusCode initialize() override {
+    m_uid = service<IUniqueIDGenSvc>("UniqueIDGenSvc", true);
+    if (!m_uid) return StatusCode::FAILURE;
+    const auto n = m_sources.size();
+    if (n == 0) { error() << "No Sources configured" << endmsg; return StatusCode::FAILURE; }
+    if (m_trackerNames.size() != outputLocations("OutputSimTrackerHits").size() ||
+        m_caloNames.size() != outputLocations("OutputSimCalorimeterHits").size() ||
+        m_caloNames.size() != outputLocations("OutputCaloHitContributions").size()) {
+      error() << "TrackerHitCollections/CaloHitCollections must match the Output* lists in size" << endmsg;
+      return StatusCode::FAILURE;
+    }
+    if (!m_fixed.empty() && m_fixed.size() != n) { error() << "FixedMultiplicity size != number of Sources" << endmsg; return StatusCode::FAILURE; }
+    if (m_fixed.empty()) {
+      if (m_particlesPerBunch.size() != n) { error() << "ParticlesPerBunch needs one entry per source" << endmsg; return StatusCode::FAILURE; }
+      for (std::size_t i = 0; i < n; ++i) {
+        if (auto s = m_sources[i].retrieve(); s.isFailure()) return s;
+        const auto ngen = m_sources[i]->numberGenerated();
+        if (!ngen) { error() << "Source " << i << " does not provide NumberGenerated" << endmsg; return StatusCode::FAILURE; }
+        const double eps = double(m_sources[i]->size()) / *ngen;
+        m_mu.push_back(m_particlesPerBunch[i] * eps);
+        info() << "Source " << i << ": eps = " << eps << ", mu = " << m_mu.back() << endmsg;
+      }
+    } else {
+      for (std::size_t i = 0; i < n; ++i) {
+        if (auto s = m_sources[i].retrieve(); s.isFailure()) return s;
+      }
+      m_mu = m_fixed.value();
+    }
+    return StatusCode::SUCCESS;
+  }
+
+  retType operator()(const edm4hep::EventHeaderCollection& headers) const override {
+    std::mt19937_64 rng(m_uid->getUniqueID(headers[0].getEventNumber(), headers[0].getRunNumber(), name()));
+
+    edm4hep::MCParticleCollection parts;
+    std::vector<edm4hep::SimTrackerHitCollection> trk(m_trackerNames.size());
+    std::vector<edm4hep::SimCalorimeterHitCollection> calo;
+    std::vector<edm4hep::CaloHitContributionCollection> contribs(m_caloNames.size());
+    std::vector<std::map<std::uint64_t, edm4hep::MutableSimCalorimeterHit>> cells(m_caloNames.size());
+
+    for (std::size_t s = 0; s < m_sources.size(); ++s) {
+      const int n = !m_fixed.empty() ? int(m_mu[s])
+                    : m_poisson     ? std::poisson_distribution<int>(m_mu[s])(rng)
+                                    : int(m_mu[s] + 0.5);
+      std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
+      for (int k = 0; k < n; ++k) {
+        const auto frame = m_sources[s]->getFrame(pick(rng));
+        const auto avail = frame.getAvailableCollections();
+        auto has = [&](const std::string& c) { return std::ranges::find(avail, c) != avail.end(); };
+
+        int offset = 0, nBg = 0;
+        if (has(m_mcName)) {
+          const auto& bg = frame.get<edm4hep::MCParticleCollection>(m_mcName);
+          offset = int(parts.size());
+          nBg = int(bg.size());
+          for (const auto& p : bg) { auto c = p.clone(false); c.setOverlay(true); parts.push_back(c); }
+          for (int i = 0; i < nBg; ++i) {
+            for (const auto& par : bg[i].getParents())
+              if (auto j = mapIndex(par.getObjectID().index, offset, nBg); j >= 0) parts.at(offset + i).addToParents(parts.at(j));
+            for (const auto& d : bg[i].getDaughters())
+              if (auto j = mapIndex(d.getObjectID().index, offset, nBg); j >= 0) parts.at(offset + i).addToDaughters(parts.at(j));
+          }
+        }
+
+        for (std::size_t i = 0; i < m_trackerNames.size(); ++i) {
+          const auto& cn = m_trackerNames[i];
+          if (!has(cn)) continue;
+          const auto [t0, t1] = window(cn);
+          for (const auto& h : frame.get<edm4hep::SimTrackerHitCollection>(cn)) {
+            if (h.getTime() <= t0 || h.getTime() >= t1) continue;
+            auto nh = h.clone(false);
+            nh.setOverlay(true);
+            if (auto j = mapIndex(h.getParticle().getObjectID().index, offset, nBg); j >= 0) nh.setParticle(parts.at(j));
+            trk[i].push_back(nh);
+          }
+        }
+
+        for (std::size_t i = 0; i < m_caloNames.size(); ++i) {
+          const auto& cn = m_caloNames[i];
+          if (!has(cn)) continue;
+          const auto [t0, t1] = window(cn);
+          for (const auto& h : frame.get<edm4hep::SimCalorimeterHitCollection>(cn)) {
+            auto it = cells[i].find(h.getCellID());
+            for (const auto& c : h.getContributions()) {
+              if (c.getTime() <= t0 || c.getTime() >= t1) continue;
+              if (it == cells[i].end()) {
+                auto nh = h.clone(false);
+                nh.setEnergy(0);
+                it = cells[i].emplace(h.getCellID(), std::move(nh)).first;
+              }
+              auto nc = c.clone(false);
+              if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0) nc.setParticle(parts.at(j));
+              it->second.addToContributions(nc);
+              contribs[i].push_back(nc);
+            }
+          }
+        }
+      }
+    }
+    for (auto& cellMap : cells) {
+      edm4hep::SimCalorimeterHitCollection c;
+      for (auto& [id, h] : cellMap) c.push_back(std::move(h));
+      calo.emplace_back(std::move(c));
+    }
+    return {std::move(parts), std::move(trk), std::move(calo), std::move(contribs)};
+  }
+
+private:
+  std::pair<float, float> window(const std::string& c) const {
+    if (auto it = m_windows.value().find(c); it != m_windows.value().end() && it->second.size() == 2)
+      return {it->second[0], it->second[1]};
+    return {-1e30f, 1e30f};
+  }
+
+  Gaudi::Property<std::vector<double>> m_particlesPerBunch{this, "ParticlesPerBunch", {}, "N_p per source"};
+  Gaudi::Property<std::vector<double>> m_fixed{this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
+  Gaudi::Property<bool> m_poisson{this, "Poisson", true, "Draw N ~ Poisson(mu); false -> round(mu)"};
+  Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};
+  Gaudi::Property<std::vector<std::string>> m_trackerNames{this, "TrackerHitCollections", {}};
+  Gaudi::Property<std::vector<std::string>> m_caloNames{this, "CaloHitCollections", {}};
+  Gaudi::Property<std::map<std::string, std::vector<float>>> m_windows{this, "TimeWindows", {}, "Optional [t0,t1] ns per collection"};
+  ToolHandleArray<IMDIEventSource> m_sources{this, "Sources", {}};
+
+  SmartIF<IUniqueIDGenSvc> m_uid;
+  std::vector<double> m_mu;
+};
+DECLARE_COMPONENT(MDISampler)
