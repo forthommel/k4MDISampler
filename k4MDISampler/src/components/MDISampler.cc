@@ -1,4 +1,21 @@
-#include <atomic>
+/*
+ *  k4MDISampler: a Key4hep-based sampler for machine-detector interface samples
+ *  Copyright (C) 2026  Laurent Forthomme
+ *
+ *  This program is free software: you can redistribute it and/or modify
+ *  it under the terms of the GNU General Public License as published by
+ *  the Free Software Foundation, either version 3 of the License, or
+ *  any later version.
+ *
+ *  This program is distributed in the hope that it will be useful,
+ *  but WITHOUT ANY WARRANTY; without even the implied warranty of
+ *  MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ *  GNU General Public License for more details.
+ *
+ *  You should have received a copy of the GNU General Public License
+ *  along with this program.  If not, see <http://www.gnu.org/licenses/>.
+ */
+
 // MDISampler: for every output event, draw N_i ~ Poisson(mu_i) (or fixed) MDI events
 // from each source i and merge them into ONE event. No signal event is needed:
 // an EventHeader (EventHeaderCreator) provides event/run numbers for the seed.
@@ -8,11 +25,8 @@
 // Merge logic follows k4FWCore's OverlayTiming (MCParticles with relations and
 // isOverlay, SimTrackerHits, SimCalorimeterHits merged by cellID) for a single BX.
 
-#include "k4MDISampler/IMDIEventSource.h"
-
 #include <Gaudi/Property.h>
 #include <GaudiKernel/ToolHandle.h>
-
 #include <edm4hep/CaloHitContributionCollection.h>
 #include <edm4hep/EventHeaderCollection.h>
 #include <edm4hep/MCParticleCollection.h>
@@ -20,56 +34,77 @@
 #include <edm4hep/SimCalorimeterHitCollection.h>
 #include <edm4hep/SimTrackerHitCollection.h>
 
-#include "k4FWCore/Transformer.h"
-#include "k4Interface/IUniqueIDGenSvc.h"
-
 #include <algorithm>
+#include <atomic>
 #include <map>
 #include <random>
 #include <string>
 #include <tuple>
 #include <vector>
 
-using retType = std::tuple<edm4hep::MCParticleCollection, std::vector<edm4hep::SimTrackerHitCollection>,
+#include "k4FWCore/Transformer.h"
+#include "k4Interface/IUniqueIDGenSvc.h"
+#include "k4MDISampler/IMDIEventSource.h"
+
+using retType = std::tuple<edm4hep::MCParticleCollection,
+                           std::vector<edm4hep::SimTrackerHitCollection>,
                            std::vector<edm4hep::SimCalorimeterHitCollection>,
                            std::vector<edm4hep::CaloHitContributionCollection>>;
 
 namespace {
-int mapIndex(int old, int offset, int n) { return (old >= 0 && old < n) ? offset + old : -1; }
+  int mapIndex(int old, int offset, int n) { return (old >= 0 && old < n) ? offset + old : -1; }
 }  // namespace
 
 struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeaderCollection&)> {
   MDISampler(const std::string& name, ISvcLocator* svc)
-      : MultiTransformer(name, svc, {KeyValue("EventHeader", {"EventHeader"})},
+      : MultiTransformer(name,
+                         svc,
+                         {KeyValue("EventHeader", {"EventHeader"})},
                          {KeyValue("OutputMCParticles", "MDIMCParticles"),
-                          KeyValues("OutputSimTrackerHits", {}), KeyValues("OutputSimCalorimeterHits", {}),
+                          KeyValues("OutputSimTrackerHits", {}),
+                          KeyValues("OutputSimCalorimeterHits", {}),
                           KeyValues("OutputCaloHitContributions", {})}) {}
 
   StatusCode initialize() override {
     m_uid = service<IUniqueIDGenSvc>("UniqueIDGenSvc", true);
-    if (!m_uid) return StatusCode::FAILURE;
+    if (!m_uid)
+      return StatusCode::FAILURE;
     const auto n = m_sources.size();
-    if (n == 0) { error() << "No Sources configured" << endmsg; return StatusCode::FAILURE; }
+    if (n == 0) {
+      error() << "No Sources configured" << endmsg;
+      return StatusCode::FAILURE;
+    }
     if (m_trackerNames.size() != outputLocations("OutputSimTrackerHits").size() ||
         m_caloNames.size() != outputLocations("OutputSimCalorimeterHits").size() ||
         m_caloNames.size() != outputLocations("OutputCaloHitContributions").size()) {
       error() << "TrackerHitCollections/CaloHitCollections must match the Output* lists in size" << endmsg;
       return StatusCode::FAILURE;
     }
-    if (!m_fixed.empty() && m_fixed.size() != n) { error() << "FixedMultiplicity size != number of Sources" << endmsg; return StatusCode::FAILURE; }
+    if (!m_fixed.empty() && m_fixed.size() != n) {
+      error() << "FixedMultiplicity size != number of Sources" << endmsg;
+      return StatusCode::FAILURE;
+    }
     if (m_fixed.empty()) {
-      if (m_particlesPerBunch.size() != n) { error() << "ParticlesPerBunch needs one entry per source" << endmsg; return StatusCode::FAILURE; }
+      if (m_particlesPerBunch.size() != n) {
+        error() << "ParticlesPerBunch needs one entry per source" << endmsg;
+        return StatusCode::FAILURE;
+      }
       for (std::size_t i = 0; i < n; ++i) {
-        if (auto s = m_sources[i].retrieve(); s.isFailure()) return s;
+        if (auto s = m_sources[i].retrieve(); s.isFailure())
+          return s;
         const auto ngen = m_sources[i]->numberGenerated();
-        if (!ngen) { error() << "Source " << i << " does not provide NumberGenerated" << endmsg; return StatusCode::FAILURE; }
+        if (!ngen) {
+          error() << "Source " << i << " does not provide NumberGenerated" << endmsg;
+          return StatusCode::FAILURE;
+        }
         const double eps = double(m_sources[i]->size()) / *ngen;
         m_mu.push_back(m_particlesPerBunch[i] * eps);
         info() << "Source " << i << ": eps = " << eps << ", mu = " << m_mu.back() << endmsg;
       }
     } else {
       for (std::size_t i = 0; i < n; ++i) {
-        if (auto s = m_sources[i].retrieve(); s.isFailure()) return s;
+        if (auto s = m_sources[i].retrieve(); s.isFailure())
+          return s;
       }
       m_mu = m_fixed.value();
     }
@@ -87,8 +122,8 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
 
     for (std::size_t s = 0; s < m_sources.size(); ++s) {
       const int n = !m_fixed.empty() ? int(m_mu[s])
-                    : m_poisson     ? std::poisson_distribution<int>(m_mu[s])(rng)
-                                    : int(m_mu[s] + 0.5);
+                    : m_poisson      ? std::poisson_distribution<int>(m_mu[s])(rng)
+                                     : int(m_mu[s] + 0.5);
       std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
       for (int k = 0; k < n; ++k) {
         const auto frame = m_sources[s]->getFrame(pick(rng));
@@ -100,43 +135,55 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
           const auto& bg = frame.get<edm4hep::MCParticleCollection>(m_mcName);
           offset = int(parts.size());
           nBg = int(bg.size());
-          for (const auto& p : bg) { auto c = p.clone(false); c.setOverlay(true); parts.push_back(c); }
+          for (const auto& p : bg) {
+            auto c = p.clone(false);
+            c.setOverlay(true);
+            parts.push_back(c);
+          }
           for (int i = 0; i < nBg; ++i) {
             for (const auto& par : bg[i].getParents())
-              if (auto j = mapIndex(par.getObjectID().index, offset, nBg); j >= 0) parts.at(offset + i).addToParents(parts.at(j));
+              if (auto j = mapIndex(par.getObjectID().index, offset, nBg); j >= 0)
+                parts.at(offset + i).addToParents(parts.at(j));
             for (const auto& d : bg[i].getDaughters())
-              if (auto j = mapIndex(d.getObjectID().index, offset, nBg); j >= 0) parts.at(offset + i).addToDaughters(parts.at(j));
+              if (auto j = mapIndex(d.getObjectID().index, offset, nBg); j >= 0)
+                parts.at(offset + i).addToDaughters(parts.at(j));
           }
         }
 
         for (std::size_t i = 0; i < m_trackerNames.size(); ++i) {
           const auto& cn = m_trackerNames[i];
-          if (!has(cn)) continue;
+          if (!has(cn))
+            continue;
           const auto [t0, t1] = window(cn);
           for (const auto& h : frame.get<edm4hep::SimTrackerHitCollection>(cn)) {
-            if (h.getTime() <= t0 || h.getTime() >= t1) continue;
+            if (h.getTime() <= t0 || h.getTime() >= t1)
+              continue;
             auto nh = h.clone(false);
             nh.setOverlay(true);
-            if (auto j = mapIndex(h.getParticle().getObjectID().index, offset, nBg); j >= 0) nh.setParticle(parts.at(j));
+            if (auto j = mapIndex(h.getParticle().getObjectID().index, offset, nBg); j >= 0)
+              nh.setParticle(parts.at(j));
             trk[i].push_back(nh);
           }
         }
 
         for (std::size_t i = 0; i < m_caloNames.size(); ++i) {
           const auto& cn = m_caloNames[i];
-          if (!has(cn)) continue;
+          if (!has(cn))
+            continue;
           const auto [t0, t1] = window(cn);
           for (const auto& h : frame.get<edm4hep::SimCalorimeterHitCollection>(cn)) {
             auto it = cells[i].find(h.getCellID());
             for (const auto& c : h.getContributions()) {
-              if (c.getTime() <= t0 || c.getTime() >= t1) continue;
+              if (c.getTime() <= t0 || c.getTime() >= t1)
+                continue;
               if (it == cells[i].end()) {
                 auto nh = h.clone(false);
                 nh.setEnergy(0);
                 it = cells[i].emplace(h.getCellID(), std::move(nh)).first;
               }
               auto nc = c.clone(false);
-              if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0) nc.setParticle(parts.at(j));
+              if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0)
+                nc.setParticle(parts.at(j));
               it->second.addToContributions(nc);
               contribs[i].push_back(nc);
             }
@@ -146,7 +193,8 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
     }
     for (auto& cellMap : cells) {
       edm4hep::SimCalorimeterHitCollection c;
-      for (auto& [id, h] : cellMap) c.push_back(std::move(h));
+      for (auto& [id, h] : cellMap)
+        c.push_back(std::move(h));
       calo.emplace_back(std::move(c));
     }
     return {std::move(parts), std::move(trk), std::move(calo), std::move(contribs)};
@@ -160,12 +208,14 @@ private:
   }
 
   Gaudi::Property<std::vector<double>> m_particlesPerBunch{this, "ParticlesPerBunch", {}, "N_p per source"};
-  Gaudi::Property<std::vector<double>> m_fixed{this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
+  Gaudi::Property<std::vector<double>> m_fixed{
+      this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
   Gaudi::Property<bool> m_poisson{this, "Poisson", true, "Draw N ~ Poisson(mu); false -> round(mu)"};
   Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};
   Gaudi::Property<std::vector<std::string>> m_trackerNames{this, "TrackerHitCollections", {}};
   Gaudi::Property<std::vector<std::string>> m_caloNames{this, "CaloHitCollections", {}};
-  Gaudi::Property<std::map<std::string, std::vector<float>>> m_windows{this, "TimeWindows", {}, "Optional [t0,t1] ns per collection"};
+  Gaudi::Property<std::map<std::string, std::vector<float>>> m_windows{
+      this, "TimeWindows", {}, "Optional [t0,t1] ns per collection"};
   ToolHandleArray<IMDIEventSource> m_sources{this, "Sources", {}};
 
   SmartIF<IUniqueIDGenSvc> m_uid;

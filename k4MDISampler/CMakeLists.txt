@@ -1,6 +1,8 @@
 set(external_includes)
 set(external_libs)
-set(sources src/components/HepEvtParticleGun.cc)
+set(sources src/components/EDM4hepPoolSource.cc
+            src/components/HepEvtParticleGun.cc
+            src/components/MDISampler.cc)
 
 find_package(BDSIM)
 if(BDSIM_FOUND)
