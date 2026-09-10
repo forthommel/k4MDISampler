@@ -108,6 +108,43 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
       }
       m_mu = m_fixed.value();
     }
+    return checkCollections();
+  }
+
+  // Fail loudly at start-up if a configured collection is absent from a pool, since a missing
+  // collection would otherwise be skipped silently and look like an empty background.
+  StatusCode checkCollections() {
+    for (std::size_t s = 0; s < m_sources.size(); ++s) {
+      const std::size_t n = m_sources[s]->size();
+      for (std::size_t idx : {std::size_t(0), n - 1}) {  // first and last event of the pool
+        const auto avail = m_sources[s]->getFrame(idx).getAvailableCollections();
+        auto missing = [&](const std::string& c) { return std::ranges::find(avail, c) == avail.end(); };
+        std::vector<std::string> bad;
+        if (m_mergeMC && missing(m_mcName))
+          bad.push_back(m_mcName);
+        for (const auto& c : m_trackerNames.value())
+          if (missing(c))
+            bad.push_back(c);
+        for (const auto& c : m_caloNames.value())
+          if (missing(c))
+            bad.push_back(c);
+        if (bad.empty())
+          continue;
+        std::string list;
+        for (const auto& c : bad)
+          list += " " + c;
+        std::string have;
+        for (const auto& c : avail)
+          have += " " + c;
+        const auto msg = "Source " + std::to_string(s) + " (event " + std::to_string(idx) +
+                         ") lacks collection(s):" + list + ". Available:" + have;
+        if (m_requireCollections) {
+          error() << msg << endmsg;
+          return StatusCode::FAILURE;
+        }
+        warning() << msg << endmsg;
+      }
+    }
     return StatusCode::SUCCESS;
   }
 
@@ -212,6 +249,13 @@ private:
       this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
   Gaudi::Property<bool> m_poisson{this, "Poisson", true, "Draw N ~ Poisson(mu); false -> round(mu)"};
   Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};
+  Gaudi::Property<bool> m_mergeMC{
+      this, "CheckMCParticles", true, "Also require the MCParticle collection in the pools"};
+  Gaudi::Property<bool> m_requireCollections{this,
+                                             "RequireCollections",
+                                             true,
+                                             "Fail at start-up if a configured collection is missing from a pool "
+                                             "(false: only warn)"};
   Gaudi::Property<std::vector<std::string>> m_trackerNames{this, "TrackerHitCollections", {}};
   Gaudi::Property<std::vector<std::string>> m_caloNames{this, "CaloHitCollections", {}};
   Gaudi::Property<std::map<std::string, std::vector<float>>> m_windows{
