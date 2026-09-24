@@ -11,7 +11,7 @@ Example (CLD_o2_v07, one beam, sampler 'mdi_plane'):
      --nchunks 10 --ngenerate 100000 --compact $K4GEO/FCCee/CLD/compact/CLD_o2_v07/CLD_o2_v07.xml \
      --ddsim-steering cld_steer.py --rot-y-mrad -15 --drift-to-z 0.0
 """
-import argparse, json, os, subprocess, sys
+import argparse, json, os, shlex, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 
@@ -39,6 +39,8 @@ def main():
     ap.add_argument("--flip-z", action="store_true")
     ap.add_argument("--drift-to-z", default=None)
     ap.add_argument("--t0-ns", default="0")
+    ap.add_argument("--conv-args", default="",
+                    help='extra bdsim2hepevt.py options, e.g. "--inward --min-pt-gev 0.001 --max-r-at-z0-m 0.1"')
     a = ap.parse_args()
 
     os.makedirs(a.outdir, exist_ok=True)
@@ -54,6 +56,7 @@ def main():
                 "-o", hep, "--rot-y-mrad", a.rot_y_mrad, "--shift", *a.shift, "--t0-ns", a.t0_ns]
         if a.flip_z: conv.append("--flip-z")
         if a.drift_to_z is not None: conv += ["--drift-to-z", a.drift_to_z]
+        conv += shlex.split(a.conv_args)
         run(conv)
         meta = json.load(open(hep + ".json"))
         n_gen_total += meta["N_gen"]

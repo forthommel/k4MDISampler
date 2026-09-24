@@ -52,3 +52,9 @@ ApplicationMgr(TopAlg=[EventHeaderCreator("EventHeaderCreator"), mdi],
                EvtSel="NONE", EvtMax=100,
                ExtSvc=[EventDataSvc("EventDataSvc"), UniqueIDGenSvc("UniqueIDGenSvc")],
                OutputLevel=INFO)
+
+# Multithreaded: operator() is const, seeding depends only on (event, run) so results do not
+# depend on the thread count, and each thread has its own pool reader. Run with e.g.
+#   k4run runMDISampler_CLD.py --num-threads 8 --evt-slots 8     (check `k4run --help`)
+# Fiducial cuts go into the pool build, e.g. in pool(): add
+#   --conv-args "--inward --min-pt-gev 0.001 --max-r-at-z0-m 0.1"

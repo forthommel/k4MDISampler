@@ -19,14 +19,18 @@
 #include <Gaudi/Property.h>
 #include <GaudiKernel/AlgTool.h>
 #include <GaudiKernel/GaudiException.h>
+#include <TROOT.h>
 #include <podio/Reader.h>
 
 #include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <mutex>
 #include <string>
+#include <thread>
+#include <unordered_map>
 #include <vector>
 
 #include "k4MDISampler/IMDIEventSource.h"
@@ -72,6 +76,9 @@ public:
       error() << "No input files" << endmsg;
       return StatusCode::FAILURE;
     }
+    // Several threads, each with its own reader (own TFile), need ROOT's thread safety switched on
+    ROOT::EnableThreadSafety();
+    m_files_resolved = files;
     m_reader = podio::makeReader(files);
     m_size = m_reader.getEntries(std::string(m_category));
     if (m_size == 0) {
@@ -85,9 +92,24 @@ public:
   std::size_t size() const override { return m_size; }
 
   podio::Frame getFrame(std::size_t index) const override {
-    // ROOT access is not thread-safe
-    std::lock_guard lock(m_mutex);
-    return m_reader.readEvent(index);
+    if (!m_perThread) {  // one shared reader: serialised
+      std::lock_guard lock(m_mutex);
+      return m_reader.readEvent(index);
+    }
+    // One reader per worker thread: the map is locked only for the lookup, the read is lock-free.
+    // Cost: open file handles = threads x files (mind `ulimit -n`), and one basket cache per thread.
+    podio::Reader* r = nullptr;
+    {
+      std::lock_guard lock(m_mapMutex);
+      auto it = m_readers.find(std::this_thread::get_id());
+      if (it == m_readers.end())
+        it = m_readers
+                 .emplace(std::this_thread::get_id(),
+                          std::make_unique<podio::Reader>(podio::makeReader(m_files_resolved)))
+                 .first;
+      r = it->second.get();
+    }
+    return r->readEvent(index);
   }
 
   std::optional<double> numberGenerated() const override {
@@ -107,7 +129,12 @@ private:
   Gaudi::Property<std::string> m_directory{this, "Directory", "", "Pool directory (*.root, plus ngen.txt with N_gen)"};
   Gaudi::Property<std::string> m_generateCommand{
       this, "GenerateCommand", "", "Shell command that fills Directory if it is empty"};
+  Gaudi::Property<bool> m_perThread{
+      this, "PerThreadReaders", true, "One podio reader per worker thread (true) or one shared, locked reader"};
   double m_nGeneratedResolved{-1.};
+  std::vector<std::string> m_files_resolved;
+  mutable std::mutex m_mapMutex;
+  mutable std::unordered_map<std::thread::id, std::unique_ptr<podio::Reader>> m_readers;
   mutable podio::Reader m_reader{};
   mutable std::mutex m_mutex;
   std::size_t m_size{0};

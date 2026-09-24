@@ -38,6 +38,17 @@ def main():
     ap.add_argument("--t0-ns", type=float, default=0.0)
     ap.add_argument("--min-p-gev", type=float, default=0.0)
     ap.add_argument("--max-events", type=int, default=None)
+    # Fiducial cuts: drop particles that cannot matter, BEFORE the expensive Geant4 step.
+    # They are applied in the detector frame, after the optional drift. Straight-line, no field.
+    # Be conservative: particles hitting the beam pipe or masks make showers that reach the detector.
+    ap.add_argument("--inward", action="store_true",
+                    help="keep only particles moving towards z = 0 (needs a start plane with z != 0)")
+    ap.add_argument("--min-pt-gev", type=float, default=0.0)
+    ap.add_argument("--max-r-start-m", type=float, default=None,
+                    help="drop particles starting beyond this radius at the start plane")
+    ap.add_argument("--max-r-at-z0-m", type=float, default=None,
+                    help="drop particles whose straight line is beyond this radius at z = 0 "
+                         "(set from the detector aperture plus a margin for field bending)")
     a = ap.parse_args()
 
     f = uproot.open(a.input)
@@ -62,11 +73,16 @@ def main():
 
     n_kept = 0
     n_part = 0
+    n_hit_events = 0          # events with at least one sampler hit, before the fiducial cuts
+    n_part_in = 0
+    cutcount = {"inward": 0, "min_pt": 0, "r_start": 0, "r_at_z0": 0}
     with open(a.output, "w") as out:
         for ev in range(n_gen):
             n = int(arrs["n"][ev])
             if n == 0:
                 continue
+            n_hit_events += 1
+            n_part_in += n
             lines = []
             for i in range(n):
                 p = float(arrs["p"][ev][i])
@@ -85,6 +101,17 @@ def main():
                     s = (a.drift_to_z - pos[2]) / d[2]  # metres along the direction
                     pos = pos + s * d
                     t += s * 1e3 / (beta * C_MM_NS)
+                # --- fiducial cuts (counted separately so the effect can be validated) ---
+                if a.inward and pos[2] != 0 and d[2] * pos[2] > 0:
+                    cutcount["inward"] += 1; continue
+                if p * math.hypot(d[0], d[1]) < a.min_pt_gev:
+                    cutcount["min_pt"] += 1; continue
+                if a.max_r_start_m is not None and math.hypot(pos[0], pos[1]) > a.max_r_start_m:
+                    cutcount["r_start"] += 1; continue
+                if a.max_r_at_z0_m is not None and d[2] != 0:
+                    s0 = -pos[2] / d[2]
+                    if math.hypot(pos[0] + s0 * d[0], pos[1] + s0 * d[1]) > a.max_r_at_z0_m:
+                        cutcount["r_at_z0"] += 1; continue
                 mom = p * d
                 m2 = max(e * e - p * p, 0.0)
                 lines.append((pdg, mom, e, math.sqrt(m2), pos * 1e3, t * C_MM_NS))
@@ -97,7 +124,8 @@ def main():
                 out.write(f"1 {pdg} 0 0 0 0 {mom[0]:.8e} {mom[1]:.8e} {mom[2]:.8e} {e:.8e} {m:.8e} "
                           f"{v[0]:.6f} {v[1]:.6f} {v[2]:.6f} {tmm:.6f}\n")
     meta = {"input": a.input, "sampler": a.sampler, "N_gen": n_gen, "N_requested_header": n_req,
-            "N_kept": n_kept, "N_particles_written": n_part, "eps": n_kept / n_gen if n_gen else None}
+            "N_kept": n_kept, "N_events_with_hit_before_cuts": n_hit_events,
+            "N_particles_in": n_part_in, "N_particles_written": n_part, "cuts_removed": cutcount, "eps": n_kept / n_gen if n_gen else None}
     with open(a.output + ".json", "w") as j:
         json.dump(meta, j, indent=2)
     print(json.dumps(meta, indent=2))
