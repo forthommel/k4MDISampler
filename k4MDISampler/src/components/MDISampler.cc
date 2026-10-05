@@ -87,43 +87,42 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
       error() << "TrackerHitCollections/CaloHitCollections must match the Output* lists in size" << endmsg;
       return StatusCode::FAILURE;
     }
-    if (!m_fixed.empty() && m_fixed.size() != n) {
-      error() << "FixedMultiplicity size != number of Sources" << endmsg;
+    if (!m_override.empty() && m_override.size() != n) {
+      error() << "Multiplicity needs one entry per source" << endmsg;
       return StatusCode::FAILURE;
     }
-    if (m_fixed.empty()) {
-      if (!m_particlesPerBunch.empty() && m_particlesPerBunch.size() != n) {
-        error() << "ParticlesPerBunch needs one entry per source (or none, to take it from the pools' metadata)"
-                << endmsg;
-        return StatusCode::FAILURE;
+    if (!m_particlesPerBunch.empty() && m_particlesPerBunch.size() != n) {
+      error() << "ParticlesPerBunch needs one entry per source (or none, to take it from the pools' metadata)"
+              << endmsg;
+      return StatusCode::FAILURE;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+      if (auto s = m_sources[i].retrieve(); s.isFailure())
+        return s;
+      // An explicit Multiplicity[i] >= 0 is the mean number of pool events per crossing (e.g. sigma * L per
+      // crossing for a luminosity-driven process). A negative entry means: mu = N_p * N_events / N_gen.
+      if (!m_override.empty() && m_override[i] >= 0) {
+        m_mu.push_back(m_override[i]);
+        info() << "Source " << i << ": mu = " << m_mu.back() << " (Multiplicity)" << endmsg;
+        continue;
       }
-      for (std::size_t i = 0; i < n; ++i) {
-        if (auto s = m_sources[i].retrieve(); s.isFailure())
-          return s;
-        double np = m_particlesPerBunch.empty() ? -1. : m_particlesPerBunch[i];
-        if (np <= 0) {
-          const auto fromSrc = m_sources[i]->particlesPerBunch();
-          if (!fromSrc) {
-            error() << "Source " << i << ": no ParticlesPerBunch given and none in its metadata" << endmsg;
-            return StatusCode::FAILURE;
-          }
-          np = *fromSrc;
-        }
-        const auto ngen = m_sources[i]->numberGenerated();
-        if (!ngen) {
-          error() << "Source " << i << " does not provide NumberGenerated" << endmsg;
+      double np = m_particlesPerBunch.empty() ? -1. : m_particlesPerBunch[i];
+      if (np <= 0) {
+        const auto fromSrc = m_sources[i]->particlesPerBunch();
+        if (!fromSrc) {
+          error() << "Source " << i << ": no ParticlesPerBunch given and none in its metadata" << endmsg;
           return StatusCode::FAILURE;
         }
-        const double eps = double(m_sources[i]->size()) / *ngen;
-        m_mu.push_back(np * eps);
-        info() << "Source " << i << ": eps = " << eps << ", mu = " << m_mu.back() << endmsg;
+        np = *fromSrc;
       }
-    } else {
-      for (std::size_t i = 0; i < n; ++i) {
-        if (auto s = m_sources[i].retrieve(); s.isFailure())
-          return s;
+      const auto ngen = m_sources[i]->numberGenerated();
+      if (!ngen) {
+        error() << "Source " << i << " does not provide NumberGenerated" << endmsg;
+        return StatusCode::FAILURE;
       }
-      m_mu = m_fixed.value();
+      const double eps = double(m_sources[i]->size()) / *ngen;
+      m_mu.push_back(np * eps);
+      info() << "Source " << i << ": N_p = " << np << ", eps = " << eps << ", mu = " << m_mu.back() << endmsg;
     }
     return checkCollections();
   }
@@ -175,9 +174,7 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
     std::vector<std::map<std::uint64_t, edm4hep::MutableSimCalorimeterHit>> cells(m_caloNames.size());
 
     for (std::size_t s = 0; s < m_sources.size(); ++s) {
-      const int n = !m_fixed.empty() ? int(m_mu[s])
-                    : m_poisson      ? std::poisson_distribution<int>(m_mu[s])(rng)
-                                     : stochasticRound(m_mu[s], rng);
+      const int n = m_poisson ? std::poisson_distribution<int>(m_mu[s])(rng) : stochasticRound(m_mu[s], rng);
       std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
       for (int k = 0; k < n; ++k) {
         const auto frame = m_sources[s]->getFrame(pick(rng));
@@ -262,8 +259,11 @@ private:
   }
 
   Gaudi::Property<std::vector<double>> m_particlesPerBunch{this, "ParticlesPerBunch", {}, "N_p per source"};
-  Gaudi::Property<std::vector<double>> m_fixed{
-      this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
+  Gaudi::Property<std::vector<double>> m_override{
+      this,
+      "Multiplicity",
+      {},
+      "Optional mean pool events per crossing per source; negative = use N_p * N_events / N_gen"};
   Gaudi::Property<bool> m_poisson{
       this, "Poisson", true, "N ~ Poisson(mu) if true, else stochastic rounding of mu (use for chunked pools)"};
   Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};
