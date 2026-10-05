@@ -36,6 +36,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <map>
 #include <random>
 #include <string>
@@ -52,6 +53,12 @@ using retType = std::tuple<edm4hep::MCParticleCollection,
                            std::vector<edm4hep::CaloHitContributionCollection>>;
 
 namespace {
+  // floor(mu) plus 1 with probability frac(mu): the mean is exactly mu, with no Poisson spread.
+  // Right when one pool event stands for many primaries (a chunk), where Poisson would add spurious variance.
+  int stochasticRound(double mu, std::mt19937_64& rng) {
+    const double fl = std::floor(mu);
+    return int(fl) + (std::uniform_real_distribution<double>(0., 1.)(rng) < mu - fl ? 1 : 0);
+  }
   int mapIndex(int old, int offset, int n) { return (old >= 0 && old < n) ? offset + old : -1; }
 }  // namespace
 
@@ -85,20 +92,30 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
       return StatusCode::FAILURE;
     }
     if (m_fixed.empty()) {
-      if (m_particlesPerBunch.size() != n) {
-        error() << "ParticlesPerBunch needs one entry per source" << endmsg;
+      if (!m_particlesPerBunch.empty() && m_particlesPerBunch.size() != n) {
+        error() << "ParticlesPerBunch needs one entry per source (or none, to take it from the pools' metadata)"
+                << endmsg;
         return StatusCode::FAILURE;
       }
       for (std::size_t i = 0; i < n; ++i) {
         if (auto s = m_sources[i].retrieve(); s.isFailure())
           return s;
+        double np = m_particlesPerBunch.empty() ? -1. : m_particlesPerBunch[i];
+        if (np <= 0) {
+          const auto fromSrc = m_sources[i]->particlesPerBunch();
+          if (!fromSrc) {
+            error() << "Source " << i << ": no ParticlesPerBunch given and none in its metadata" << endmsg;
+            return StatusCode::FAILURE;
+          }
+          np = *fromSrc;
+        }
         const auto ngen = m_sources[i]->numberGenerated();
         if (!ngen) {
           error() << "Source " << i << " does not provide NumberGenerated" << endmsg;
           return StatusCode::FAILURE;
         }
         const double eps = double(m_sources[i]->size()) / *ngen;
-        m_mu.push_back(m_particlesPerBunch[i] * eps);
+        m_mu.push_back(np * eps);
         info() << "Source " << i << ": eps = " << eps << ", mu = " << m_mu.back() << endmsg;
       }
     } else {
@@ -160,7 +177,7 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
     for (std::size_t s = 0; s < m_sources.size(); ++s) {
       const int n = !m_fixed.empty() ? int(m_mu[s])
                     : m_poisson      ? std::poisson_distribution<int>(m_mu[s])(rng)
-                                     : int(m_mu[s] + 0.5);
+                                     : stochasticRound(m_mu[s], rng);
       std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
       for (int k = 0; k < n; ++k) {
         const auto frame = m_sources[s]->getFrame(pick(rng));
@@ -247,7 +264,8 @@ private:
   Gaudi::Property<std::vector<double>> m_particlesPerBunch{this, "ParticlesPerBunch", {}, "N_p per source"};
   Gaudi::Property<std::vector<double>> m_fixed{
       this, "FixedMultiplicity", {}, "Bypass N_p*eps: mean/fixed N per source"};
-  Gaudi::Property<bool> m_poisson{this, "Poisson", true, "Draw N ~ Poisson(mu); false -> round(mu)"};
+  Gaudi::Property<bool> m_poisson{
+      this, "Poisson", true, "N ~ Poisson(mu) if true, else stochastic rounding of mu (use for chunked pools)"};
   Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};
   Gaudi::Property<bool> m_mergeMC{
       this, "CheckMCParticles", true, "Also require the MCParticle collection in the pools"};

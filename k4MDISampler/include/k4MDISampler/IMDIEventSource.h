@@ -39,6 +39,9 @@ public:
   /// Number of primary particles simulated to produce the pool (N_gen), if known.
   /// Used for the efficiency eps = size() / N_gen.
   virtual std::optional<double> numberGenerated() const { return std::nullopt; }
+  /// Beam particles per bunch this pool represents (e.g. bunchIntensity * chargeFraction), if the
+  /// pool carries it in its metadata. Lets MDISampler run without a hand-typed ParticlesPerBunch.
+  virtual std::optional<double> particlesPerBunch() const { return std::nullopt; }
 };
 
 #endif

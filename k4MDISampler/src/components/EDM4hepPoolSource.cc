@@ -23,6 +23,7 @@
 #include <podio/Reader.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -71,11 +72,18 @@ public:
       if (nf)
         nf >> ngen;
     }
-    m_nGeneratedResolved = ngen;
     if (files.empty()) {
       error() << "No input files" << endmsg;
       return StatusCode::FAILURE;
     }
+    // Normalisation from the converter's metadata frame (jeyserma/FCCPhysics beam_backgrounds:
+    // category "meta" after ddsim, "metadata" before): N_gen = sum(nPrimariesTotal) over files,
+    // particles per bunch = chargeFraction * bunchIntensity. Used only where not given explicitly.
+    if (m_readMetadata && (ngen <= 0 || m_ppb <= 0))
+      readMetadata(files, ngen);
+    m_nGeneratedResolved = ngen;
+    if (m_ppb > 0)
+      m_ppbResolved = m_ppb;
     // Several threads, each with its own reader (own TFile), need ROOT's thread safety switched on
     ROOT::EnableThreadSafety();
     m_files_resolved = files;
@@ -112,6 +120,12 @@ public:
     return r->readEvent(index);
   }
 
+  std::optional<double> particlesPerBunch() const override {
+    if (m_ppbResolved > 0)
+      return m_ppbResolved;
+    return std::nullopt;
+  }
+
   std::optional<double> numberGenerated() const override {
     if (m_nGeneratedResolved > 0)
       return m_nGeneratedResolved;
@@ -119,6 +133,65 @@ public:
   }
 
 private:
+  template <typename T>
+  static std::optional<double> param(const podio::Frame& f, const std::string& key) {
+    auto v = f.getParameter<T>(key);
+    if constexpr (requires { v.has_value(); }) {
+      if (!v.has_value())
+        return std::nullopt;
+      return static_cast<double>(*v);
+    } else {
+      return static_cast<double>(v);
+    }
+  }
+
+  void readMetadata(const std::vector<std::string>& files, double& ngen) {
+    double total = 0, ppb = -1;
+    bool any = false;
+    for (const auto& file : files) {
+      auto rd = podio::makeReader(file);
+      for (const char* cat : {"meta", "metadata"}) {
+        const auto cats = rd.getAvailableCategories();
+        if (std::ranges::find(cats, std::string(cat)) == cats.end() || rd.getEntries(cat) == 0)
+          continue;
+        const auto fr = rd.readFrame(cat, 0);
+        auto n = param<int>(fr, "nPrimariesTotal");
+        if (!n)
+          continue;  // ddsim's own "metadata" frame: not ours
+        total += *n;
+        any = true;
+        auto cf = param<double>(fr, "chargeFraction");
+        if (!cf)
+          cf = param<float>(fr, "chargeFraction");
+        auto bi = param<double>(fr, "bunchIntensity");
+        if (!bi)
+          bi = param<float>(fr, "bunchIntensity");
+        if (cf && bi) {
+          const double v = *cf * *bi;
+          if (ppb > 0 && std::abs(v - ppb) > 1e-6 * ppb)
+            warning() << "Files of one pool disagree on chargeFraction*bunchIntensity: " << file << endmsg;
+          if (ppb < 0)
+            ppb = v;
+        }
+        break;
+      }
+    }
+    if (!any) {
+      info() << "No normalisation metadata found in the pool" << endmsg;
+      return;
+    }
+    if (ngen <= 0)
+      ngen = total;
+    if (m_ppb <= 0 && ppb > 0)
+      m_ppbResolved = ppb;
+    info() << "From metadata: N_gen = " << ngen << ", particles per bunch = " << m_ppbResolved << endmsg;
+  }
+
+  Gaudi::Property<bool> m_readMetadata{
+      this, "ReadMetadata", true, "Read N_gen / particles per bunch from the converter's metadata frame"};
+  Gaudi::Property<double> m_ppb{
+      this, "ParticlesPerBunch", -1., "Beam particles per bunch for this pool (overrides metadata)"};
+  double m_ppbResolved{-1.};
   Gaudi::Property<std::vector<std::string>> m_files{this, "Files", {}, "Input podio files"};
   Gaudi::Property<std::string> m_category{this, "Category", "events", "podio category to read"};
   Gaudi::Property<double> m_nGenerated{this,
