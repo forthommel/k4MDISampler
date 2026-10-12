@@ -173,75 +173,92 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
     std::vector<edm4hep::CaloHitContributionCollection> contribs(m_caloNames.size());
     std::vector<std::map<std::uint64_t, edm4hep::MutableSimCalorimeterHit>> cells(m_caloNames.size());
 
-    for (std::size_t s = 0; s < m_sources.size(); ++s) {
-      const int n = m_poisson ? std::poisson_distribution<int>(m_mu[s])(rng) : stochasticRound(m_mu[s], rng);
-      std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
-      for (int k = 0; k < n; ++k) {
-        const auto frame = m_sources[s]->getFrame(pick(rng));
-        const auto avail = frame.getAvailableCollections();
-        auto has = [&](const std::string& c) { return std::ranges::find(avail, c) != avail.end(); };
+    // Crossings of the bunch train that contribute to this readout window: the reference crossing (offset 0,
+    // where the "event" happens) and CrossingsBefore/CrossingsAfter neighbours, spaced BunchSpacing ns, clipped
+    // to the train. Every crossing draws its own N_i ~ Poisson(mu_i) per source, then everything is shifted
+    // in time by the crossing's offset and cut with TimeWindows.
+    const int L = std::max(1, m_trainLength.value());
+    const int pos =
+        m_randomPos ? std::uniform_int_distribution<int>(0, L - 1)(rng) : std::clamp(m_physPos.value(), 0, L - 1);
+    std::vector<float> offsets;
+    for (int kx = -m_before; kx <= m_after; ++kx)
+      if (pos + kx >= 0 && pos + kx < L)
+        offsets.push_back(float(kx * m_spacing));
+    for (const float tOff : offsets)
+      for (std::size_t s = 0; s < m_sources.size(); ++s) {
+        const int n = m_poisson ? std::poisson_distribution<int>(m_mu[s])(rng) : stochasticRound(m_mu[s], rng);
+        std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
+        for (int k = 0; k < n; ++k) {
+          const auto frame = m_sources[s]->getFrame(pick(rng));
+          const auto avail = frame.getAvailableCollections();
+          auto has = [&](const std::string& c) { return std::ranges::find(avail, c) != avail.end(); };
 
-        int offset = 0, nBg = 0;
-        if (has(m_mcName)) {
-          const auto& bg = frame.get<edm4hep::MCParticleCollection>(m_mcName);
-          offset = int(parts.size());
-          nBg = int(bg.size());
-          for (const auto& p : bg) {
-            auto c = p.clone(false);
-            c.setOverlay(true);
-            parts.push_back(c);
+          int offset = 0, nBg = 0;
+          if (has(m_mcName)) {
+            const auto& bg = frame.get<edm4hep::MCParticleCollection>(m_mcName);
+            offset = int(parts.size());
+            nBg = int(bg.size());
+            for (const auto& p : bg) {
+              auto c = p.clone(false);
+              c.setOverlay(true);
+              c.setTime(p.getTime() + tOff);
+              parts.push_back(c);
+            }
+            for (int i = 0; i < nBg; ++i) {
+              for (const auto& par : bg[i].getParents())
+                if (auto j = mapIndex(par.getObjectID().index, offset, nBg); j >= 0)
+                  parts.at(offset + i).addToParents(parts.at(j));
+              for (const auto& d : bg[i].getDaughters())
+                if (auto j = mapIndex(d.getObjectID().index, offset, nBg); j >= 0)
+                  parts.at(offset + i).addToDaughters(parts.at(j));
+            }
           }
-          for (int i = 0; i < nBg; ++i) {
-            for (const auto& par : bg[i].getParents())
-              if (auto j = mapIndex(par.getObjectID().index, offset, nBg); j >= 0)
-                parts.at(offset + i).addToParents(parts.at(j));
-            for (const auto& d : bg[i].getDaughters())
-              if (auto j = mapIndex(d.getObjectID().index, offset, nBg); j >= 0)
-                parts.at(offset + i).addToDaughters(parts.at(j));
-          }
-        }
 
-        for (std::size_t i = 0; i < m_trackerNames.size(); ++i) {
-          const auto& cn = m_trackerNames[i];
-          if (!has(cn))
-            continue;
-          const auto [t0, t1] = window(cn);
-          for (const auto& h : frame.get<edm4hep::SimTrackerHitCollection>(cn)) {
-            if (h.getTime() <= t0 || h.getTime() >= t1)
+          for (std::size_t i = 0; i < m_trackerNames.size(); ++i) {
+            const auto& cn = m_trackerNames[i];
+            if (!has(cn))
               continue;
-            auto nh = h.clone(false);
-            nh.setOverlay(true);
-            if (auto j = mapIndex(h.getParticle().getObjectID().index, offset, nBg); j >= 0)
-              nh.setParticle(parts.at(j));
-            trk[i].push_back(nh);
-          }
-        }
-
-        for (std::size_t i = 0; i < m_caloNames.size(); ++i) {
-          const auto& cn = m_caloNames[i];
-          if (!has(cn))
-            continue;
-          const auto [t0, t1] = window(cn);
-          for (const auto& h : frame.get<edm4hep::SimCalorimeterHitCollection>(cn)) {
-            auto it = cells[i].find(h.getCellID());
-            for (const auto& c : h.getContributions()) {
-              if (c.getTime() <= t0 || c.getTime() >= t1)
+            const auto [t0, t1] = window(cn);
+            for (const auto& h : frame.get<edm4hep::SimTrackerHitCollection>(cn)) {
+              const float th = h.getTime() + tOff;
+              if (th <= t0 || th >= t1)
                 continue;
-              if (it == cells[i].end()) {
-                auto nh = h.clone(false);
-                nh.setEnergy(0);
-                it = cells[i].emplace(h.getCellID(), std::move(nh)).first;
+              auto nh = h.clone(false);
+              nh.setOverlay(true);
+              nh.setTime(th);
+              if (auto j = mapIndex(h.getParticle().getObjectID().index, offset, nBg); j >= 0)
+                nh.setParticle(parts.at(j));
+              trk[i].push_back(nh);
+            }
+          }
+
+          for (std::size_t i = 0; i < m_caloNames.size(); ++i) {
+            const auto& cn = m_caloNames[i];
+            if (!has(cn))
+              continue;
+            const auto [t0, t1] = window(cn);
+            for (const auto& h : frame.get<edm4hep::SimCalorimeterHitCollection>(cn)) {
+              auto it = cells[i].find(h.getCellID());
+              for (const auto& c : h.getContributions()) {
+                const float tc = c.getTime() + tOff;
+                if (tc <= t0 || tc >= t1)
+                  continue;
+                if (it == cells[i].end()) {
+                  auto nh = h.clone(false);
+                  nh.setEnergy(0);
+                  it = cells[i].emplace(h.getCellID(), std::move(nh)).first;
+                }
+                auto nc = c.clone(false);
+                nc.setTime(tc);
+                if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0)
+                  nc.setParticle(parts.at(j));
+                it->second.addMCParticleContribution(nc);  // also adds the energy to the hit, as in OverlayTiming
+                contribs[i].push_back(nc);
               }
-              auto nc = c.clone(false);
-              if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0)
-                nc.setParticle(parts.at(j));
-              it->second.addToContributions(nc);
-              contribs[i].push_back(nc);
             }
           }
         }
       }
-    }
     for (auto& cellMap : cells) {
       edm4hep::SimCalorimeterHitCollection c;
       for (auto& [id, h] : cellMap)
@@ -264,6 +281,13 @@ private:
       "Multiplicity",
       {},
       "Optional mean pool events per crossing per source; negative = use N_p * N_events / N_gen"};
+  Gaudi::Property<int> m_trainLength{this, "NBunchtrain", 1, "Bunches in the train (1 = single crossing)"};
+  Gaudi::Property<double> m_spacing{this, "BunchSpacing", 25.0, "Time between crossings in a train [ns]"};
+  Gaudi::Property<int> m_before{this, "CrossingsBefore", 0, "Crossings before the reference one to overlay"};
+  Gaudi::Property<int> m_after{this, "CrossingsAfter", 0, "Crossings after the reference one to overlay"};
+  Gaudi::Property<bool> m_randomPos{
+      this, "RandomPositionInTrain", true, "Draw the reference crossing's position in the train per event"};
+  Gaudi::Property<int> m_physPos{this, "PositionInTrain", 0, "Fixed position (0-based) if not random"};
   Gaudi::Property<bool> m_poisson{
       this, "Poisson", true, "N ~ Poisson(mu) if true, else stochastic rounding of mu (use for chunked pools)"};
   Gaudi::Property<std::string> m_mcName{this, "MCParticleCollectionName", "MCParticles"};

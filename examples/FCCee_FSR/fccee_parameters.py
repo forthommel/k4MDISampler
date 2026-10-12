@@ -11,10 +11,10 @@ F_REV = 1.0 / T_REV_S
 
 MODES = {
     #        E_beam  bunches  N_p/bunch  L per IP [cm^-2 s^-1]   bunch spacing in trains
-    "Z":     dict(E=45.6,  nb=11200, Np=2.18e11, L=144e34, spacing_ns=25.0,  note="40 trains of 280 bunches"),
-    "W":     dict(E=80.0,  nb=1856,  Np=1.38e11, L=20e34,  spacing_ns=150.0, note="~20 trains of ~89 bunches"),
-    "ZH":    dict(E=120.0, nb=300,   Np=1.69e11, L=7.5e34, spacing_ns=None,  note="roughly uniform"),
-    "ttbar": dict(E=182.5, nb=60,    Np=1.58e11, L=1.45e34, spacing_ns=None, note="roughly uniform"),
+    "Z":     dict(E=45.6,  nb=11200, Np=2.18e11, L=144e34, spacing_ns=25.0,  train_length=280, note="40 trains of 280 bunches, ~0.6 us gaps"),
+    "W":     dict(E=80.0,  nb=1856,  Np=1.38e11, L=20e34,  spacing_ns=150.0, train_length=89,  note="~20 trains of ~89 bunches, ~2 us gaps"),
+    "ZH":    dict(E=120.0, nb=300,   Np=1.69e11, L=7.5e34, spacing_ns=None,  train_length=None, note="roughly uniform"),
+    "ttbar": dict(E=182.5, nb=60,    Np=1.58e11, L=1.45e34, spacing_ns=None, train_length=None, note="roughly uniform"),
 }
 
 

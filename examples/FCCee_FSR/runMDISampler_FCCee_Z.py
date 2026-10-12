@@ -16,6 +16,8 @@ from Configurables import (EventDataSvc, EventHeaderCreator, UniqueIDGenSvc, MDI
 from k4FWCore import ApplicationMgr, IOSvc
 
 Z = MODES["Z"]
+WINDOW_NS = (-80.0, 80.0)                      # placeholder readout window
+N_BEFORE = N_AFTER = 3                         # crossings overlaid each side: ceil(80 ns / 25 ns)
 CHARGE_FRACTION = {"halo": 0.01, "core": 0.99}      # from the FCCPhysics sample_config.py
 
 halo = EDM4hepPoolSource("Halo_e+", Directory="pool/halo")
@@ -37,8 +39,14 @@ mdi = MDISampler("MDISampler",
     OutputSimTrackerHits=["MDI" + c for c in TRACKERS],
     OutputSimCalorimeterHits=["MDI" + c for c in CALOS],
     OutputCaloHitContributions=["MDI" + c + "Contributions" for c in CALOS],
-    # Absolute hit-time windows, one bunch crossing; widen if you later add previous crossings (25 ns apart at Z)
-    TimeWindows={c: [-5.0, 25.0] for c in TRACKERS + CALOS},
+    # Bunch train: Z has 40 trains of 280 bunches, 25 ns apart (gaps of ~0.6 us are far outside any window).
+    # The reference crossing sits at a random position in the train, so the first/last bunches of a
+    # train see fewer neighbours. Crossings before/after must cover the detector's integration window.
+    NBunchtrain=Z["train_length"], BunchSpacing=Z["spacing_ns"],
+    CrossingsBefore=N_BEFORE, CrossingsAfter=N_AFTER, RandomPositionInTrain=True,
+    # Absolute hit-time windows, applied AFTER the shift by each crossing's time. PLACEHOLDERS: set per
+    # subdetector from its real integration / readout window (slow detectors need more crossings).
+    TimeWindows={c: list(WINDOW_NS) for c in TRACKERS + CALOS},
 )
 
 # Luminosity-driven backgrounds (incoherent pairs, radiative Bhabha, gamma-gamma -> hadrons) need their OWN
