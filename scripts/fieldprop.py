@@ -101,3 +101,37 @@ def reaches_roi(field, pos, direction, p_gev, q, roi_r, roi_z, ds=0.005, smax=10
         out = (np.hypot(xa[:, 0], xa[:, 1]) > box_r) | (np.abs(xa[:, 2]) > box_z)
         act = act[~(h | out)]
     return hit
+
+
+def reaches_shell(field, pos, direction, p_gev, q, r_shell, z_max, ds=0.002, smax=2.0):
+    """True where the trajectory gets beyond radius r_shell while |z| < z_max (it will cross the beam pipe /
+    inner detector material there). Particles leaving through |z| > z_max first, or curling inside r_shell
+    for the whole path length smax, are False. For particles born near the IP (incoherent pairs)."""
+    n = len(p_gev)
+    hit = np.zeros(n, bool)
+    x = pos.astype(float).copy()
+    u = direction.astype(float).copy()
+    u /= np.linalg.norm(u, axis=1, keepdims=True)
+    k = C * q / np.where(p_gev > 0, p_gev, 1.0)
+    act = np.arange(n)
+    for _ in range(int(smax / ds)):
+        if len(act) == 0:
+            break
+        xa, ua, ka = x[act], u[act], k[act][:, None]
+
+        def rhs(xx, uu):
+            return uu, ka * np.cross(uu, field.B(xx))
+        k1x, k1u = rhs(xa, ua)
+        k2x, k2u = rhs(xa + 0.5 * ds * k1x, ua + 0.5 * ds * k1u)
+        k3x, k3u = rhs(xa + 0.5 * ds * k2x, ua + 0.5 * ds * k2u)
+        k4x, k4u = rhs(xa + ds * k3x, ua + ds * k3u)
+        xa = xa + ds / 6 * (k1x + 2 * k2x + 2 * k3x + k4x)
+        ua = ua + ds / 6 * (k1u + 2 * k2u + 2 * k3u + k4u)
+        ua /= np.linalg.norm(ua, axis=1, keepdims=True)
+        x[act], u[act] = xa, ua
+        r = np.hypot(xa[:, 0], xa[:, 1])
+        inz = np.abs(xa[:, 2]) < z_max
+        h = (r > r_shell) & inz
+        hit[act[h]] = True
+        act = act[~(h | ~inz)]
+    return hit

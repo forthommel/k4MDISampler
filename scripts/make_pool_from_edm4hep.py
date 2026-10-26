@@ -15,6 +15,20 @@ import argparse, glob, os, subprocess
 from podio import root_io
 
 
+def count_hepevt_events(path):
+    """Events in a long-format .hepevt file: a particle count line, then that many particle lines, repeated."""
+    n = 0
+    with open(path) as fh:
+        while True:
+            line = fh.readline()
+            if not line.strip():
+                break
+            for _ in range(int(line.split()[0])):
+                fh.readline()
+            n += 1
+    return n
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--indir", required=True)
@@ -25,12 +39,13 @@ def main():
     ap.add_argument("--max-files", type=int, default=None)
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
-    files = sorted(glob.glob(os.path.join(a.indir, "*.root")))[: a.max_files]
+    files = sorted(glob.glob(os.path.join(a.indir, "*.root")) + glob.glob(os.path.join(a.indir, "*.hepevt")))[: a.max_files]
     for f in files:
-        out = os.path.join(a.outdir, os.path.basename(f).replace(".root", "_sim.root"))
+        base = os.path.basename(f)
+        out = os.path.join(a.outdir, (base[:-5] if base.endswith(".root") else base) + "_sim.root")
         if os.path.exists(out):
             continue
-        n = len(root_io.Reader(f).get("events"))
+        n = count_hepevt_events(f) if f.endswith(".hepevt") else len(root_io.Reader(f).get("events"))
         if n == 0:
             continue
         cmd = [a.ddsim, "--compactFile", a.compact, "--inputFiles", f, "--outputFile", out,

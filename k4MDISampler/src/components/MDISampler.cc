@@ -87,6 +87,15 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
       error() << "TrackerHitCollections/CaloHitCollections must match the Output* lists in size" << endmsg;
       return StatusCode::FAILURE;
     }
+    if (!m_modes.empty() && m_modes.size() != n) {
+      error() << "Modes needs one entry per source" << endmsg;
+      return StatusCode::FAILURE;
+    }
+    for (const auto& md : m_modes.value())
+      if (md != "poisson" && md != "fixed") {
+        error() << "Mode must be poisson or fixed, got " << md << endmsg;
+        return StatusCode::FAILURE;
+      }
     if (!m_override.empty() && m_override.size() != n) {
       error() << "Multiplicity needs one entry per source" << endmsg;
       return StatusCode::FAILURE;
@@ -186,7 +195,8 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
         offsets.push_back(float(kx * m_spacing));
     for (const float tOff : offsets)
       for (std::size_t s = 0; s < m_sources.size(); ++s) {
-        const int n = m_poisson ? std::poisson_distribution<int>(m_mu[s])(rng) : stochasticRound(m_mu[s], rng);
+        const bool poisson = m_modes.empty() ? m_poisson.value() : (m_modes[s] == "poisson");
+        const int n = poisson ? std::poisson_distribution<int>(m_mu[s])(rng) : stochasticRound(m_mu[s], rng);
         std::uniform_int_distribution<std::size_t> pick(0, m_sources[s]->size() - 1);
         for (int k = 0; k < n; ++k) {
           const auto frame = m_sources[s]->getFrame(pick(rng));
@@ -281,6 +291,13 @@ private:
       "Multiplicity",
       {},
       "Optional mean pool events per crossing per source; negative = use N_p * N_events / N_gen"};
+  Gaudi::Property<std::vector<std::string>> m_modes{
+      this,
+      "Modes",
+      {},
+      "Optional per-source draw mode: \"poisson\" or \"fixed\" (stochastic rounding of mu). Empty: use Poisson flag "
+      "for all. "
+      "A source whose pool event is one whole bunch crossing (Guinea-Pig pairs) is \"fixed\" with Multiplicity 1."};
   Gaudi::Property<int> m_trainLength{this, "NBunchtrain", 1, "Bunches in the train (1 = single crossing)"};
   Gaudi::Property<double> m_spacing{this, "BunchSpacing", 25.0, "Time between crossings in a train [ns]"};
   Gaudi::Property<int> m_before{this, "CrossingsBefore", 0, "Crossings before the reference one to overlay"};

@@ -22,6 +22,9 @@ CHARGE_FRACTION = {"halo": 0.01, "core": 0.99}      # from the FCCPhysics sample
 
 halo = EDM4hepPoolSource("Halo_e+", Directory="pool/halo")
 core = EDM4hepPoolSource("Core_e+", Directory="pool/core")
+# Incoherent pairs: Guinea-Pig(++) bunch crossings -> scripts/guineapig2hepevt.py -> make_pool_from_edm4hep.py -> ddsim.
+# One pool event = one WHOLE bunch crossing, so exactly one is drawn per crossing (mu = 1, mode "fixed").
+pairs = EDM4hepPoolSource("IPC", Directory="pool/pairs", ReadMetadata=False)
 
 TRACKERS = ["VertexBarrelCollection", "VertexEndcapCollection",
             "InnerTrackerBarrelCollection", "InnerTrackerEndcapCollection",
@@ -30,10 +33,11 @@ CALOS = ["ECalBarrelCollection", "ECalEndcapCollection", "HCalBarrelCollection",
          "HCalEndcapCollection", "HCalRingCollection", "LumiCalCollection"]
 
 mdi = MDISampler("MDISampler",
-    Sources=[halo, core],
-    ParticlesPerBunch=[Z["Np"] * CHARGE_FRACTION["halo"], Z["Np"] * CHARGE_FRACTION["core"]],
+    Sources=[halo, core, pairs],
+    ParticlesPerBunch=[Z["Np"] * CHARGE_FRACTION["halo"], Z["Np"] * CHARGE_FRACTION["core"], -1.],
+    Multiplicity=[-1., -1., 1.],           # SR: mu from N_p and the pool; pairs: exactly one Guinea-Pig crossing
+    Modes=["poisson", "poisson", "fixed"], # (use "fixed" for SR too if its pool events are 5e5-primary chunks)
     # Use Poisson=True with fine-grained pool events (many events per file); False for 5e5-primary chunks.
-    Poisson=True,
     TrackerHitCollections=TRACKERS, CaloHitCollections=CALOS,
     OutputMCParticles="MDIMCParticles",
     OutputSimTrackerHits=["MDI" + c for c in TRACKERS],
@@ -49,6 +53,10 @@ mdi = MDISampler("MDISampler",
     TimeWindows={c: list(WINDOW_NS) for c in TRACKERS + CALOS},
 )
 
+# Event-level luminosity-driven processes (radiative Bhabha, gamma gamma -> hadrons) are different from the
+# Guinea-Pig crossings above: one pool event is ONE collision, so mu = sigma * L_per_crossing, Poisson. Add them as
+#   Sources=[..., rbhabha], Multiplicity=[..., sigma_cm2 * per_crossing("Z")["lumi_per_crossing_cm2"]], Modes=[..., "poisson"]
+# (gamma gamma -> hadrons is small at the Z: reported < 0.0007 events per crossing at 91.2 GeV.)
 # Luminosity-driven backgrounds (incoherent pairs, radiative Bhabha, gamma-gamma -> hadrons) need their OWN
 # pools; their mean per crossing is  mu = sigma * L_per_crossing  (see fccee_parameters.per_crossing), not N_p.
 # Example, once a pairs pool exists (N_gen = number of simulated collisions of that process):
