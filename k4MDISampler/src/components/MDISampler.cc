@@ -37,6 +37,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <cstdint>
 #include <map>
 #include <random>
 #include <string>
@@ -174,7 +175,10 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
   }
 
   retType operator()(const edm4hep::EventHeaderCollection& headers) const override {
-    std::mt19937_64 rng(m_uid->getUniqueID(headers[0].getEventNumber(), headers[0].getRunNumber(), name()));
+    // UniqueIDGenSvc hashes (event, run, name): jobs sharing run number and event numbers would
+    // otherwise draw identical events. Seed lets parallel jobs be decorrelated explicitly.
+    const auto uid = m_uid->getUniqueID(headers[0].getEventNumber(), headers[0].getRunNumber(), name());
+    std::mt19937_64 rng(uid ^ (m_seed.value() * 0x9E3779B97F4A7C15ULL));
 
     edm4hep::MCParticleCollection parts;
     std::vector<edm4hep::SimTrackerHitCollection> trk(m_trackerNames.size());
@@ -298,6 +302,11 @@ private:
       "Optional per-source draw mode: \"poisson\" or \"fixed\" (stochastic rounding of mu). Empty: use Poisson flag "
       "for all. "
       "A source whose pool event is one whole bunch crossing (Guinea-Pig pairs) is \"fixed\" with Multiplicity 1."};
+  Gaudi::Property<std::uint64_t> m_seed{
+      this,
+      "Seed",
+      0,
+      "Extra seed mixed with (event, run, name); give each parallel job a different value or run number"};
   Gaudi::Property<int> m_trainLength{this, "NBunchtrain", 1, "Bunches in the train (1 = single crossing)"};
   Gaudi::Property<double> m_spacing{this, "BunchSpacing", 25.0, "Time between crossings in a train [ns]"};
   Gaudi::Property<int> m_before{this, "CrossingsBefore", 0, "Crossings before the reference one to overlay"};
