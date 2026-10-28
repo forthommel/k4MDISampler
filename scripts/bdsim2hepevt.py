@@ -51,6 +51,9 @@ def main():
     ap.add_argument("--field-ds-m", type=float, default=0.005, help="RK4 step; keep well below the ROI size")
     ap.add_argument("--field-smax-m", type=float, default=10.0, help="max path length followed")
     a = ap.parse_args()
+    if a.t0_ns is None:
+        ap.error("--t0-ns is required: BDSIM's T is measured from the beam start, not the IP "
+                 "(use 0 explicitly if you know T is already IP-relative)")
 
     f = uproot.open(a.input)
     tree = f["Event"]
