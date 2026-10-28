@@ -1,14 +1,11 @@
 ---
-Language: Cpp
-BasedOnStyle: Google
-ColumnLimit: 120
-#didn't we want to change this?
+Language:        Cpp
+BasedOnStyle:  Google
+ColumnLimit:     120
 NamespaceIndentation: All
-SortIncludes: true
-IncludeBlocks: Regroup
-MainIncludeChar: AngleBracket
-IndentWidth: 2
-UseTab: Never
+SortIncludes:    true
+IncludeIsMainRegex:  '$^'
+IndentWidth:     2
 AccessModifierOffset: -2
 PenaltyBreakComment: 30
 PenaltyExcessCharacter: 100
@@ -19,4 +16,3 @@ AlwaysBreakTemplateDeclarations: true
 ReflowComments: false
 BinPackArguments: false
 BinPackParameters: false
-FixNamespaceComments: true

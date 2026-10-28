@@ -14,7 +14,8 @@ find_package(ROOT COMPONENTS RIO Tree REQUIRED)
 find_package(Gaudi REQUIRED)
 find_package(k4FWCore 1.3.0 REQUIRED)
 find_package(EDM4HEP REQUIRED)
-find_package(HepMC3 REQUIRED)
+find_package(podio REQUIRED)
+find_package(HepMC3)  # optional: only HepEvtParticleGun needs it
 
 set(GAUDI_GENCONF_DIR "genConfDir")
 
