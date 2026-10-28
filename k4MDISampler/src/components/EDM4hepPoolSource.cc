@@ -21,6 +21,7 @@
 #include <GaudiKernel/GaudiException.h>
 #include <TROOT.h>
 #include <podio/Reader.h>
+#include <sys/resource.h>
 
 #include <algorithm>
 #include <cmath>
@@ -68,9 +69,22 @@ public:
         }
         files = scan();
       }
-      std::ifstream nf(m_directory.value() + "/ngen.txt");  // written by make_pool.py
-      if (nf)
-        nf >> ngen;
+      // ngen.txt is written by make_pool.py *after* all chunks, so it doubles as a completion marker.
+      std::ifstream nf(m_directory.value() + "/ngen.txt");
+      if (!nf && !m_generateCommand.value().empty() && !files.empty()) {
+        error() << "Pool in " << m_directory.value() << " has no ngen.txt: a previous GenerateCommand probably "
+                << "failed half-way. Remove the directory content and rerun." << endmsg;
+        return StatusCode::FAILURE;
+      }
+      if (nf) {
+        double fromFile = -1.;
+        nf >> fromFile;
+        if (ngen > 0 && fromFile > 0 && std::abs(fromFile - ngen) > 0.5)
+          warning() << "NumberGenerated (" << ngen << ") differs from ngen.txt (" << fromFile
+                    << "); keeping NumberGenerated" << endmsg;
+        else if (ngen <= 0)
+          ngen = fromFile;
+      }
     }
     if (files.empty()) {
       error() << "No input files" << endmsg;
@@ -87,6 +101,15 @@ public:
     // Several threads, each with its own reader (own TFile), need ROOT's thread safety switched on
     ROOT::EnableThreadSafety();
     m_files_resolved = files;
+    // Each per-thread reader may hold one handle per file: cap their number to stay under RLIMIT_NOFILE.
+    rlimit rl{};
+    const std::size_t soft = (getrlimit(RLIMIT_NOFILE, &rl) == 0 && rl.rlim_cur != RLIM_INFINITY) ? rl.rlim_cur : 65536;
+    const std::size_t budget = soft > 128 ? (soft * 7) / 10 - 64 : 0;
+    m_maxThreadReaders = files.empty() ? 0 : budget / files.size();
+    if (m_perThread && m_maxThreadReaders < 2)
+      warning() << files.size() << " files vs `ulimit -n` = " << soft
+                << ": per-thread readers disabled, using one shared locked reader (raise the limit or merge files)"
+                << endmsg;
     m_reader = podio::makeReader(files);
     m_size = m_reader.getEntries(std::string(m_category));
     if (m_size == 0) {
@@ -100,24 +123,24 @@ public:
   std::size_t size() const override { return m_size; }
 
   podio::Frame getFrame(std::size_t index) const override {
-    if (!m_perThread) {  // one shared reader: serialised
-      std::lock_guard lock(m_mutex);
-      return m_reader.readEvent(index);
-    }
-    // One reader per worker thread: the map is locked only for the lookup, the read is lock-free.
-    // Cost: open file handles = threads x files (mind `ulimit -n`), and one basket cache per thread.
+    // One reader per worker thread, as long as the file-descriptor budget allows (threads x files);
+    // threads beyond the budget, or PerThreadReaders=false, share one locked reader.
     podio::Reader* r = nullptr;
-    {
-      std::lock_guard lock(m_mapMutex);
+    if (m_perThread && m_maxThreadReaders >= 2) {
+      std::lock_guard lock(m_mapMutex);  // held only for the lookup; the read itself is lock-free
       auto it = m_readers.find(std::this_thread::get_id());
-      if (it == m_readers.end())
+      if (it == m_readers.end() && m_readers.size() < m_maxThreadReaders)
         it = m_readers
                  .emplace(std::this_thread::get_id(),
                           std::make_unique<podio::Reader>(podio::makeReader(m_files_resolved)))
                  .first;
-      r = it->second.get();
+      if (it != m_readers.end())
+        r = it->second.get();
     }
-    return r->readEvent(index);
+    if (r)
+      return r->readEvent(index);
+    std::lock_guard lock(m_mutex);
+    return m_reader.readEvent(index);
   }
 
   std::optional<double> particlesPerBunch() const override {
@@ -211,5 +234,6 @@ private:
   mutable podio::Reader m_reader{};
   mutable std::mutex m_mutex;
   std::size_t m_size{0};
+  std::size_t m_maxThreadReaders{0};
 };
 DECLARE_COMPONENT(EDM4hepPoolSource)
