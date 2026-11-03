@@ -40,6 +40,7 @@
 #include <cstdint>
 #include <map>
 #include <random>
+#include <sstream>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -266,8 +267,10 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
                 nc.setTime(tc);
                 if (auto j = mapIndex(c.getParticle().getObjectID().index, offset, nBg); j >= 0)
                   nc.setParticle(parts.at(j));
-                it->second.addMCParticleContribution(nc);  // also adds the energy to the hit, as in OverlayTiming
-                contribs[i].push_back(nc);
+                // EDM4hep's addToContributions does not touch the hit energy: sum it explicitly
+                contribs[i].push_back(nc);  // in its collection before any hit references it
+                it->second.addToContributions(nc);
+                it->second.setEnergy(it->second.getEnergy() + nc.getEnergy());
               }
             }
           }
@@ -283,9 +286,19 @@ struct MDISampler : k4FWCore::MultiTransformer<retType(const edm4hep::EventHeade
   }
 
 private:
+  /// Time window [t0, t1] (ns) for a collection: per-collection override "t0,t1" if given, else TimeWindow
   std::pair<float, float> window(const std::string& c) const {
-    if (auto it = m_windows.value().find(c); it != m_windows.value().end() && it->second.size() == 2)
-      return {it->second[0], it->second[1]};
+    if (auto it = m_windows.value().find(c); it != m_windows.value().end()) {
+      float a = 0, b = 0;
+      char sep = 0;
+      std::istringstream is(it->second);
+      if ((is >> a >> sep >> b) && sep == ',')
+        return {a, b};
+      warning() << "Ignoring malformed TimeWindows entry for " << c << ": '" << it->second << "' (expected \"t0,t1\")"
+                << endmsg;
+    }
+    if (m_window.value().size() == 2)
+      return {static_cast<float>(m_window.value()[0]), static_cast<float>(m_window.value()[1])};
     return {-1e30f, 1e30f};
   }
 
@@ -326,8 +339,10 @@ private:
                                              "(false: only warn)"};
   Gaudi::Property<std::vector<std::string>> m_trackerNames{this, "TrackerHitCollections", {}};
   Gaudi::Property<std::vector<std::string>> m_caloNames{this, "CaloHitCollections", {}};
-  Gaudi::Property<std::map<std::string, std::vector<float>>> m_windows{
-      this, "TimeWindows", {}, "Optional [t0,t1] ns per collection"};
+  Gaudi::Property<std::vector<double>> m_window{
+      this, "TimeWindow", {}, "Optional [t0, t1] ns hit-time window for all collections (empty = no cut)"};
+  Gaudi::Property<std::map<std::string, std::string>> m_windows{
+      this, "TimeWindows", {}, "Optional per-collection override of TimeWindow, as {\"collection\": \"t0,t1\"} in ns"};
   ToolHandleArray<IMDIEventSource> m_sources{this, "Sources", {}};
 
   SmartIF<IUniqueIDGenSvc> m_uid;

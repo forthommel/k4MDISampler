@@ -110,8 +110,8 @@ public:
       warning() << files.size() << " files vs `ulimit -n` = " << soft
                 << ": per-thread readers disabled, using one shared locked reader (raise the limit or merge files)"
                 << endmsg;
-    m_reader = podio::makeReader(files);
-    m_size = m_reader.getEntries(std::string(m_category));
+    m_reader = std::make_unique<podio::Reader>(podio::makeReader(files));
+    m_size = m_reader->getEntries(std::string(m_category));
     if (m_size == 0) {
       error() << "No events in category " << m_category.value() << endmsg;
       return StatusCode::FAILURE;
@@ -140,7 +140,7 @@ public:
     if (r)
       return r->readEvent(index);
     std::lock_guard lock(m_mutex);
-    return m_reader.readEvent(index);
+    return m_reader->readEvent(index);
   }
 
   std::optional<double> particlesPerBunch() const override {
@@ -231,7 +231,7 @@ private:
   std::vector<std::string> m_files_resolved;
   mutable std::mutex m_mapMutex;
   mutable std::unordered_map<std::thread::id, std::unique_ptr<podio::Reader>> m_readers;
-  mutable podio::Reader m_reader{};
+  mutable std::unique_ptr<podio::Reader> m_reader;  // shared, locked; Reader has no default ctor
   mutable std::mutex m_mutex;
   std::size_t m_size{0};
   std::size_t m_maxThreadReaders{0};
